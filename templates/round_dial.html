@@ -89,11 +89,9 @@
 
     function renderDial() {
         const turnUnits = displayPosition % 400;
-        const percentage = maxDisplay > 0
-            ? Math.round((clamp(displayPosition, 0, maxDisplay) / maxDisplay) * 100)
-            : 0;
+        const turns = Math.floor(displayPosition / 400);
         indicator.style.transform = `rotate(${(turnUnits * 0.9) - 90}deg)`;
-        dialValue.textContent = `${percentage}%`;
+        dialValue.textContent = turns;
         dialMeta.textContent = `${turnUnits} / 400`;
         dialDisplayUnits.textContent = displayPosition;
         dialRawUnits.textContent = rawPosition;

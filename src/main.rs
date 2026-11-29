@@ -87,17 +87,11 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     let app = Router::new()
         .route("/sse", get(sse_handler))
-        .route(
-            "/lp700",
-            get(|| async { Html(include_str!("../templates/lp700.html")) }),
-        )
+        .route("/lp700", get(|| async { Html(include_str!("../templates/lp700.html")) }))
         .route("/lp700/command", post(lp700::command))
         .route("/lp700/api/config", get(lp700::config))
         .route("/lp700/api/update", get(lp700::update))
-        .route(
-            "/lp700/api/log-level",
-            get(lp700::log_level).post(lp700::set_log_level),
-        )
+        .route("/lp700/api/log-level", get(lp700::log_level).post(lp700::set_log_level))
         .route("/config", get(config_get).post(config_post))
         .route("/voltage", get(voltage_get))
         .route("/round_dial", get(round_dial_get))

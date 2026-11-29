@@ -60,20 +60,6 @@ This repo is aimed at being **deployable like an appliance**:
 
 ## Quick start (developer)
 
-### Local UI simulation (no Raspberry Pi required)
-
-Run the simulator from the repository root:
-
-```bash
-cargo run --bin simulator
-```
-
-Then open <http://127.0.0.1:3000>. The simulator serves the production UI with animated tuner and gauge data, supports the touch-dial popup and LP-700 page, and never initializes GPIO or I²C hardware. LP-700 channel, range, alarm, and peak-mode controls work against simulated data. Amplifier hardware configuration and control actions are intentionally stubbed.
-
-### LP-700 meter
-
-The main page has an LP-700 button that opens `/lp700` in a new window. Amplifier maintains one WebSocket connection to the meter server and includes its latest telemetry in the existing `/sse` feed. The meter window uses that feed for readings and sends controls through Amplifier's `/lp700/command` endpoint. If the meter server disconnects, Amplifier clears stale readings and retries the connection.
-
 ### 1) Install build dependencies
 
 On Raspberry Pi OS / Debian-based distros:
@@ -208,3 +194,4 @@ More in: `docs/troubleshooting.md`
 ## License
 
 TBD 
+
