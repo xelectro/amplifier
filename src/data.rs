@@ -3,9 +3,10 @@ use askama::Template;
 use mcp230xx::Mcp23017;
 use rppal::gpio::OutputPin;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
-use tokio::sync::{Mutex, broadcast::Sender};
+use tokio::sync::{Mutex, RwLock, broadcast::Sender};
 
 pub fn default_pwr_btn_state() -> HashMap<String, [String; 2]> {
     HashMap::from([
@@ -44,7 +45,7 @@ pub struct SseData {
     pub ratio: HashMap<String, u8>,
     pub i2c_devices: Vec<u16>,
     pub plate_v: u32,
-    pub plate_a: f64,
+    pub plate_a: u32,
     pub screen_a: u32,
     pub grid_a: u32,
     pub pwr_btns: HashMap<String, [String; 2]>,
@@ -52,6 +53,7 @@ pub struct SseData {
     pub call_sign: String,
     pub time: String,
     pub status: String,
+    pub lp700: Option<Value>,
 }
 impl SseData {
     pub fn new() -> SseData {
@@ -73,7 +75,7 @@ impl SseData {
             ]),
             i2c_devices: Vec::new(),
             plate_v: 0,
-            plate_a: 0.0,
+            plate_a: 0,
             screen_a: 0,
             grid_a: 0,
             pwr_btns: default_pwr_btn_state(),
@@ -81,6 +83,7 @@ impl SseData {
             time: String::new(),
             call_sign: String::from("-----"),
             status: "Hello ALL BAND AMP".to_string(),
+            lp700: None,
         }
     }
 }
@@ -127,6 +130,7 @@ pub struct AppState {
     pub status: String,
     pub sender: Sender<String>,
     pub meter_sender: Option<mpsc::Sender<bool>>,
+    pub lp700: Arc<RwLock<Option<Value>>>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub enum Select {
@@ -145,7 +149,7 @@ pub enum Bands {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Gauges {
     pub plate_v: u32,
-    pub plate_a: f64,
+    pub plate_a: u32,
     pub screen_a: u32,
     pub grid_a: u32,
 }

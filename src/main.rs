@@ -29,10 +29,11 @@ use std::path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, RwLock, broadcast};
 use tokio::time::interval;
 use tower_http::services::ServeDir;
 pub mod data;
+mod lp700;
 pub mod web;
 use data::{
     AppState, Bands, ConfigTemplate, Gauges, IndexTemplate, PwrBtns, Select, SseData, StoredData,
@@ -46,6 +47,7 @@ const STARTUP_RETRY_DELAY: Duration = Duration::from_secs(5);
 #[tokio::main]
 async fn main() -> Result<()> {
     let (tx, _rx) = broadcast::channel(8);
+    let lp700 = Arc::new(RwLock::new(None));
     let app_state = Arc::new(Mutex::new(AppState {
         tune: Arc::new(Mutex::new(Stepper::new("tune"))),
         ind: Arc::new(Mutex::new(Stepper::new("ind"))),
@@ -55,7 +57,7 @@ async fn main() -> Result<()> {
         band: Bands::M10,
         gauges: Gauges {
             plate_v: 0,
-            plate_a: 1.0,
+            plate_a: 1,
             screen_a: 50,
             grid_a: 10,
         },
@@ -76,13 +78,26 @@ async fn main() -> Result<()> {
         status: String::new(),
         sender: tx,
         meter_sender: None,
+        lp700: lp700.clone(),
     }));
 
+    tokio::spawn(lp700::run(lp700));
     tokio::spawn(aquire_data(app_state.clone()));
     tokio::spawn(aquire_i2c_data(app_state.clone()));
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
     let app = Router::new()
         .route("/sse", get(sse_handler))
+        .route(
+            "/lp700",
+            get(|| async { Html(include_str!("../templates/lp700.html")) }),
+        )
+        .route("/lp700/command", post(lp700::command))
+        .route("/lp700/api/config", get(lp700::config))
+        .route("/lp700/api/update", get(lp700::update))
+        .route(
+            "/lp700/api/log-level",
+            get(lp700::log_level).post(lp700::set_log_level),
+        )
         .route("/config", get(config_get).post(config_post))
         .route("/voltage", get(voltage_get))
         .route("/round_dial", get(round_dial_get))
@@ -144,6 +159,7 @@ struct DialClientMessage {
     #[serde(rename = "type")]
     message_type: String,
     display_position: Option<u32>,
+    raw_position: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -193,26 +209,30 @@ async fn round_dial_socket(mut socket: WebSocket, app_state: Arc<Mutex<AppState>
             Message::Text(text) => {
                 if let Ok(client_message) = serde_json::from_str::<DialClientMessage>(&text) {
                     if client_message.message_type == "set" {
-                        if let Some(display_position) = client_message.display_position {
-                            match apply_round_dial_target(&app_state, &select, display_position)
+                        let result = if let Some(raw_position) = client_message.raw_position {
+                            apply_round_dial_raw_target(&app_state, &select, raw_position).await
+                        } else if let Some(display_position) = client_message.display_position {
+                            apply_round_dial_display_target(&app_state, &select, display_position)
                                 .await
-                            {
-                                Ok(server_message) => {
-                                    let _ = socket
-                                        .send(Message::Text(
-                                            serde_json::to_string(&server_message).unwrap().into(),
-                                        ))
-                                        .await;
-                                }
-                                Err(err) => {
-                                    let payload = serde_json::json!({
-                                        "type": "error",
-                                        "status": err.to_string(),
-                                    });
-                                    let _ = socket
-                                        .send(Message::Text(payload.to_string().into()))
-                                        .await;
-                                }
+                        } else {
+                            continue;
+                        };
+
+                        match result {
+                            Ok(server_message) => {
+                                let _ = socket
+                                    .send(Message::Text(
+                                        serde_json::to_string(&server_message).unwrap().into(),
+                                    ))
+                                    .await;
+                            }
+                            Err(err) => {
+                                let payload = serde_json::json!({
+                                    "type": "error",
+                                    "status": err.to_string(),
+                                });
+                                let _ =
+                                    socket.send(Message::Text(payload.to_string().into())).await;
                             }
                         }
                     }
@@ -298,27 +318,44 @@ async fn dial_state_message(
     })
 }
 
-async fn apply_round_dial_target(
+async fn apply_round_dial_display_target(
     state: &Arc<Mutex<AppState>>,
     select: &Select,
     display_target: u32,
 ) -> Result<DialServerMessage> {
     let stepper = stepper_for_select(state, select).await;
-    let encoder = state.lock().await.enc.clone();
-
-    let (ratio, max_raw, has_channel, channel) = {
+    let (ratio, max_raw) = {
         let stepper_lck = stepper.lock().await;
         (
             stepper_lck.ratio.max(1),
             stepper_lck.max.load(Ordering::Relaxed).max(0) as u32,
-            stepper_lck.pin_a.is_some(),
-            stepper_lck.channel.clone(),
         )
     };
 
     let max_display = max_raw / ratio as u32;
     let clamped_display = display_target.min(max_display);
     let raw_target = clamped_display.saturating_mul(ratio as u32).min(max_raw);
+    apply_round_dial_raw_target(state, select, raw_target).await
+}
+
+async fn apply_round_dial_raw_target(
+    state: &Arc<Mutex<AppState>>,
+    select: &Select,
+    raw_target: u32,
+) -> Result<DialServerMessage> {
+    let stepper = stepper_for_select(state, select).await;
+    let encoder = state.lock().await.enc.clone();
+
+    let (max_raw, has_channel, channel) = {
+        let stepper_lck = stepper.lock().await;
+        (
+            stepper_lck.max.load(Ordering::Relaxed).max(0) as u32,
+            stepper_lck.pin_a.is_some(),
+            stepper_lck.channel.clone(),
+        )
+    };
+
+    let raw_target = raw_target.min(max_raw);
 
     if has_channel {
         if let Some(ch) = channel {
@@ -571,8 +608,12 @@ async fn sse_handler(
     let state_lck = app_state.lock().await;
     let mut rx = state_lck.sender.subscribe();
     Sse::new(stream! {
-        while let Ok(msg) = rx.recv().await {
-            yield Ok(Event::default().data::<String>(msg));
+        loop {
+            match rx.recv().await {
+                Ok(msg) => yield Ok(Event::default().data::<String>(msg)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
         }
     })
     .keep_alive(KeepAlive::default())
@@ -1100,6 +1141,7 @@ async fn aquire_data(state: Arc<Mutex<AppState>>) {
         sse_output.grid_a = val.gauges.grid_a;
         sse_output.temperature = val.temperature;
         sse_output.status = val.status.clone();
+        sse_output.lp700 = val.lp700.read().await.clone();
         if last_sse_output.as_ref() != Some(&sse_output) {
             last_sse_output = Some(sse_output.clone());
             let _ = val.sender.send(serde_json::to_string(&sse_output).unwrap());
@@ -1189,16 +1231,16 @@ async fn aquire_i2c_data(state: Arc<Mutex<AppState>>) {
                     }
                 }
             });
-            let mut temp = 0.0;
-            let mut plate_a = 0.0_f64;
-            let mut plate_v = 0_u32;
-            let mut screen_a = 0_u32;
-            let mut grid_a = 0_u32;
+            let mut temp = state_snapshot.temperature;
+            let mut plate_a = state_snapshot.gauges.plate_a;
+            let mut plate_v = state_snapshot.gauges.plate_v / 100;
+            let mut screen_a = state_snapshot.gauges.screen_a;
+            let mut grid_a = state_snapshot.gauges.grid_a;
             if !suspend_ina {
                 match val.mcp.read_val() {
                     Ok(t) => {
                         plate_v = t[2].abs() as u32;
-                        plate_a = t[1].abs();
+                        plate_a = t[1].abs() as u32;
                         temp = t[0];
                         screen_a = t[3].abs() as u32;
                         grid_a = t[4].abs() as u32;

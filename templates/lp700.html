@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LP-500 / LP-700</title>
+<style>
+  :root {
+    --bg: #0c1117;
+    --panel: #141b25;
+    --panel-2: #1b2532;
+    --text: #d8e3ef;
+    --muted: #6c7d92;
+    --accent: #6cb6ff;
+    --green: #4ad6a3;
+    --yellow: #f0c674;
+    --red: #f47b7b;
+    --border: #243044;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font: 14px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: 0.04em; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--border);
+  }
+  .pill.live  { color: var(--green); }
+  .pill.idle  { color: var(--yellow); }
+  .pill.dead  { color: var(--red); }
+  .pill.sim   { color: var(--yellow); }
+  .pill.dot::before {
+    content: ""; width: 8px; height: 8px; border-radius: 50%;
+    background: currentColor;
+  }
+  main {
+    display: grid; gap: 12px;
+    grid-template-columns: 1fr;
+    padding: 14px;
+    max-width: 880px; margin: 0 auto;
+  }
+  @media (min-width: 720px) {
+    main { grid-template-columns: 1fr 1fr; }
+    .span-2 { grid-column: span 2; }
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px;
+  }
+  .panel h2 {
+    font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .reading {
+    display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  }
+  .reading .v {
+    font-variant-numeric: tabular-nums;
+    font-size: 44px; font-weight: 600; line-height: 1; color: var(--text);
+  }
+  .reading .u {
+    color: var(--muted); font-size: 16px;
+  }
+  .grid-readings {
+    display: grid; gap: 14px; grid-template-columns: 1fr 1fr;
+  }
+  .row {
+    display: flex; gap: 8px; flex-wrap: wrap;
+  }
+  button.cmd {
+    background: var(--panel-2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 8px; padding: 8px 12px;
+    cursor: pointer; font-size: 13px;
+  }
+  button.cmd:hover { border-color: var(--accent); }
+  button.cmd.active { border-color: var(--accent); color: var(--accent); }
+  button.cmd[disabled] { opacity: 0.4; cursor: not-allowed; }
+  .alarm {
+    padding: 6px 10px; border-radius: 6px; font-weight: 600; font-size: 12px;
+    border: 1px solid var(--border);
+  }
+  .alarm.armed   { color: var(--green); }
+  .alarm.tripped { color: var(--red); border-color: var(--red); }
+  .alarm.off     { color: var(--muted); }
+  .alarm.locked  { cursor: not-allowed; }
+  dialog.setup {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px; width: min(420px, 92vw);
+  }
+  dialog.setup h3 { margin: 0 0 10px; font-size: 14px; }
+  dialog.setup label { display: block; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+  dialog.setup select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); padding: 4px 6px; border-radius: 4px; }
+  dialog.setup .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+  .update-notice {
+    width: calc(100% - 28px); max-width: 852px; margin: 12px auto 0;
+    padding: 8px 12px; border-radius: 8px; font-size: 13px;
+    background: var(--panel-2); border: 1px solid var(--accent); color: var(--text);
+  }
+  .update-notice a { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">LP-500 / LP-700</h1>
+  <div style="display:flex;gap:8px;align-items:center">
+    <span id="backend" class="pill"></span>
+    <span id="status" class="pill idle dot">connecting…</span>
+    <button class="cmd" id="setupBtn" type="button">Setup</button>
+  </div>
+</header>
+
+<!-- Filled from GET /api/update when the server's GitHub release check
+     has found a newer LP-700-Server release. -->
+<div id="updateNotice" class="update-notice" role="status" hidden></div>
+
+<main>
+  <section class="panel">
+    <h2>Average power</h2>
+    <div class="reading"><span class="v" id="powerAvg">—</span><span class="u" id="powerAvgUnit">W</span></div>
+  </section>
+  <section class="panel">
+    <h2>Peak power</h2>
+    <div class="reading"><span class="v" id="powerPeak">—</span><span class="u" id="powerPeakUnit">W</span></div>
+  </section>
+
+  <section class="panel">
+    <h2>SWR</h2>
+    <div class="reading"><span class="v" id="swr">—</span></div>
+  </section>
+  <section class="panel">
+    <h2>Alarm</h2>
+    <div id="alarmBox" class="alarm off">—</div>
+    <p class="muted" style="margin:10px 0 0;color:var(--muted);font-size:12px">
+      Numeric thresholds are set on the meter LCD and not retrievable
+      via USB — see the meter's Setup screen for current values.
+    </p>
+  </section>
+
+  <section class="panel span-2">
+    <h2>Channel</h2>
+    <div class="row" id="channelRow"></div>
+    <p id="chAutoNote" style="margin:10px 0 0;color:var(--muted);font-size:12px;visibility:hidden">
+      Range and Alarm can't be changed in CH Auto. Pick CH 1–4.
+    </p>
+  </section>
+
+  <section class="panel">
+    <h2>Range</h2>
+    <div class="row">
+      <button class="cmd" id="rangeStep" type="button">Range: <span id="rangeLabel">—</span></button>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Peak / Avg / Tune</h2>
+    <div class="row">
+      <button class="cmd" data-peak="0" type="button">Peak Hold</button>
+      <button class="cmd" data-peak="1" type="button">Average</button>
+      <button class="cmd" data-peak="2" type="button">Tune</button>
+    </div>
+  </section>
+</main>
+
+<details class="panel" style="max-width:852px;margin:0 auto 14px;width:calc(100% - 28px)">
+  <summary style="cursor:pointer">All LP-700 data</summary>
+  <table style="width:100%;text-align:left;margin-top:12px"><tbody id="allData"></tbody></table>
+  <pre id="sampleData" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px"></pre>
+</details>
+
+<dialog id="setup" class="setup">
+  <h3>Setup</h3>
+  <label for="logLevel">Server log level</label>
+  <select id="logLevel">
+    <option value="error">ERROR (default)</option>
+    <option value="warn">WARN</option>
+    <option value="info">INFO</option>
+    <option value="debug">DEBUG</option>
+  </select>
+  <p id="setupNote" style="color:var(--muted);font-size:12px;margin-top:14px"></p>
+  <div class="actions">
+    <button class="cmd" id="setupClose" type="button">Close</button>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const RANGE_NAMES = ["auto","5W","10W","25W","50W","100W","250W","500W","1K","2.5K","5K","10K"];
+
+  const $ = (id) => document.getElementById(id);
+  let last = null;
+  let feedReady = false;
+
+  function selectChannel(channel) { sendCmd("channel_set", channel); }
+  function selectPeak(mode) { sendCmd("peak_set", ["peak_hold", "average", "tune"].indexOf(mode)); }
+
+  let bootCfg = { allow_control: true, backend: "unknown", title: "LP-500 / LP-700" };
+
+  function setStatus(state, text) {
+    const el = $("status");
+    el.className = "pill dot " + state;
+    el.textContent = text;
+  }
+
+  function fmtPower(w) {
+    if (w == null || isNaN(w)) return ["—", "W"];
+    if (w >= 1000) return [(w/1000).toFixed(2), "kW"];
+    if (w >= 100) return [w.toFixed(0), "W"];
+    return [w.toFixed(1), "W"];
+  }
+
+  function render(data) {
+    // Average is always live (mirrors the LCD's `AV` indicator). Peak
+    // is live envelope-peak in Average / Tune mode, but in Peak-Hold
+    // mode we show the firmware-maintained held peak (bytes 0-1 of the
+    // IN frame) so the value sticks after key-up the way the meter LCD
+    // does.
+    const [pa, pau] = fmtPower(data.power_avg_w);
+    const peakW = data.peak_mode === "peak_hold"
+        ? (data.peak_hold_w || data.power_peak_w)
+        : data.power_peak_w;
+    const [pp, ppu] = fmtPower(peakW);
+    $("powerAvg").textContent = pa; $("powerAvgUnit").textContent = pau;
+    $("powerPeak").textContent = pp; $("powerPeakUnit").textContent = ppu;
+    $("swr").textContent = (data.swr ?? 0).toFixed(2);
+    $("rangeLabel").textContent = data.range || "—";
+
+    const alarm = $("alarmBox");
+    if (!data.alarm_enabled) { alarm.className = "alarm off"; alarm.textContent = "Disabled"; }
+    else if (data.alarm_tripped) { alarm.className = "alarm tripped"; alarm.textContent = "TRIPPED"; }
+    else { alarm.className = "alarm armed"; alarm.textContent = "Armed"; }
+
+    // The meter won't change Range or Alarm while CH is on Auto (LP-500
+    // user guide v5.4; the hub NACKs both verbs there), so lock them.
+    // The alarm box keeps its full colour: it still shows armed/tripped.
+    const autoCh = !!data.auto_channel;
+    $("rangeStep").disabled = !bootCfg.allow_control || autoCh;
+    alarm.classList.toggle("locked", autoCh);
+    $("chAutoNote").style.visibility = autoCh ? "visible" : "hidden";
+
+    // Channel buttons
+    const row = $("channelRow");
+    if (!row.dataset.built) {
+      const labels = ["Auto", "1", "2", "3", "4"];
+      const values = [0, 1, 2, 3, 4];
+      labels.forEach((l, i) => {
+        const b = document.createElement("button");
+        b.className = "cmd"; b.type = "button";
+        b.textContent = "CH " + l;
+        b.addEventListener("click", () => selectChannel(values[i]));
+        row.appendChild(b);
+      });
+      row.dataset.built = "1";
+    }
+    const buttons = Array.from(row.children);
+    buttons.forEach((b, i) => {
+      const isAuto = i === 0 ? data.auto_channel : (!data.auto_channel && data.channel === i);
+      b.classList.toggle("active", !!isAuto);
+    });
+
+    // Peak-mode buttons (order matches the meter's F5 cycle: Peak Hold → Avg → Tune)
+    document.querySelectorAll("[data-peak]").forEach(b => {
+      const v = parseInt(b.dataset.peak, 10);
+      const want = ["peak_hold", "average", "tune"][v];
+      b.classList.toggle("active", data.peak_mode === want);
+    });
+    last = data;
+  }
+
+  function sendCmd(action, value) {
+    if (!bootCfg.allow_control || !feedReady) return false;
+    const msg = { action };
+    if (typeof value === "number") msg.value = value;
+    fetch("/lp700/command", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(msg)
+    }).then(async r => {
+      if (!r.ok) {
+        const reply = await r.json();
+        setStatus("dead", reply.reason || "command failed");
+      }
+    }).catch(() => setStatus("dead", "command failed"));
+    return true;
+  }
+
+  $("rangeStep").addEventListener("click", () => {
+    const idx = last ? RANGE_NAMES.indexOf(last.range) : 0;
+    const next = idx < 0 ? 0 : (idx + 1) % RANGE_NAMES.length;
+    sendCmd("range_step", next);
+  });
+  document.querySelectorAll("[data-peak]").forEach(b => {
+    b.addEventListener("click", () => selectPeak(["peak_hold", "average", "tune"][parseInt(b.dataset.peak, 10)]));
+  });
+  $("alarmBox").addEventListener("click", () => {
+    if (last && last.auto_channel) return;
+    sendCmd("alarm_toggle", last && last.alarm_enabled ? 0 : 1);
+  });
+
+  // Setup overlay
+  const setup = $("setup");
+  $("setupBtn").addEventListener("click", async () => {
+    try {
+      const r = await fetch("/lp700/api/log-level"); const j = await r.json();
+      $("logLevel").value = j.level || "error";
+    } catch {}
+    if (typeof setup.showModal === "function") setup.showModal(); else setup.setAttribute("open","");
+    $("setupNote").textContent = "Backend: " + bootCfg.backend + (bootCfg.backend === "simulator" ? " (synthesised data)" : "")
+      + (bootCfg.version ? " · Server " + bootCfg.version : "");
+  });
+  $("setupClose").addEventListener("click", () => setup.close ? setup.close() : setup.removeAttribute("open"));
+  $("logLevel").addEventListener("change", async (e) => {
+    try { await fetch("/lp700/api/log-level", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({level: e.target.value}) }); } catch {}
+  });
+
+  // Bootstrap config
+  fetch("/lp700/api/config").then(r => r.json()).then(c => {
+    bootCfg = Object.assign(bootCfg, c);
+    if (c.title) { document.title = c.title; $("title").textContent = c.title; }
+    const b = $("backend");
+    if (c.backend === "simulator") { b.className = "pill sim dot"; b.textContent = "SIMULATOR"; }
+    else if (c.backend === "hid")  { b.className = "pill live dot"; b.textContent = "HID"; }
+    else                            { b.className = "pill idle dot"; b.textContent = c.backend || "unknown"; }
+    if (!c.allow_control) {
+      document.querySelectorAll("button.cmd").forEach(b => { if (b.id !== "setupBtn" && b.id !== "setupClose") b.disabled = true; });
+    }
+  }).catch(() => {});
+
+  // Update notice: the cached result of the server's GitHub release check
+  // (the server asks GitHub at most once a day; this only reads the cache).
+  function refreshUpdate() {
+    fetch("/lp700/api/update", { cache: "no-store" })
+      .then(r => r.ok ? r.json() : null)
+      .then(u => {
+        if (!u) return;
+        const el = $("updateNotice");
+        const url = String(u.html_url || "");
+        if (!u.update_available || !u.latest || !url.startsWith("https://github.com/")) {
+          el.hidden = true;
+          return;
+        }
+        const link = document.createElement("a");
+        link.href = url; link.target = "_blank"; link.rel = "noopener";
+        link.textContent = "release notes";
+        el.replaceChildren(
+          document.createTextNode("LP-700-Server " + u.latest + " is available (running " + u.current + ") — "),
+          link);
+        el.hidden = false;
+      })
+      .catch(() => {});
+  }
+  refreshUpdate();
+  setInterval(refreshUpdate, 60 * 60 * 1000);
+
+  // Amplifier's SSE feed carries the LP-700 frames. Commands use the
+  // same-origin Amplifier control endpoint above.
+  const feed = new EventSource("/sse");
+  feed.onmessage = event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch { return; }
+    const meter = payload.lp700;
+    if (!meter?.telemetry?.data) {
+      feedReady = false;
+      setStatus("dead", "meter unavailable");
+      return;
+    }
+    feedReady = true;
+    setStatus("live", "connected");
+    render(meter.telemetry.data);
+    renderAllData(meter);
+  };
+  feed.onerror = () => {
+    feedReady = false;
+    setStatus("dead", "reconnecting…");
+  };
+  window.addEventListener("pagehide", () => feed.close());
+
+  function renderAllData(meter) {
+    const rows = Object.entries(meter.telemetry.data);
+    const table = $("allData");
+    table.replaceChildren(...rows.map(([name, value]) => {
+      const tr = document.createElement("tr");
+      const key = document.createElement("th"); key.textContent = name.replaceAll("_", " ");
+      const val = document.createElement("td"); val.textContent = String(value);
+      tr.append(key, val);
+      return tr;
+    }));
+    $("sampleData").textContent = JSON.stringify({scope: meter.scope || null, spectrum: meter.spectrum || null}, null, 2);
+  }
+})();
+</script>
+</body>
+</html>

@@ -44,6 +44,7 @@ dependencies = [
  "tap",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tower-http",
  "tracing",
  "tracing-subscriber",

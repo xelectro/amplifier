@@ -31,6 +31,7 @@ use uom::si::f64::{ElectricCurrent, ElectricalResistance};
 use uom::si::thermodynamic_temperature::degree_celsius;
 
 const MCP23017_ADDRESS: u8 = 0x20;
+const PLATE_VOLTAGE_SCALE: f64 = 10.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Encoder {
@@ -565,7 +566,7 @@ impl Mcp {
             INA228Sync::new_i2c(delay, i2c_ina2, Address::A0A1(Pin::Gnd, Pin::Vcc));
         ina.init(
             ElectricalResistance::new::<ohm>(0.015),
-            ElectricCurrent::new::<ampere>(3.0),
+            ElectricCurrent::new::<ampere>(5.0),
         )
         .unwrap_or(());
         ina2.init(
@@ -583,8 +584,8 @@ impl Mcp {
         val.iter().enumerate().for_each(|(i, x)| match i {
             0 => {
                 output[0] = x.temperature.get::<degree_celsius>();
-                output[1] = x.current.get::<ampere>();
-                output[2] = x.bus_voltage.get::<volt>();
+                output[1] = x.current.get::<milliampere>();
+                output[2] = x.bus_voltage.get::<volt>() * PLATE_VOLTAGE_SCALE;
             }
             1 => {
                 output[3] = x.current.get::<milliampere>();

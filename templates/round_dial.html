@@ -57,15 +57,17 @@
 
     let ratio = 1;
     let maxDisplay = 0;
+    let maxRaw = 0;
     let displayPosition = 0;
     let rawPosition = 0;
     let dragging = false;
     let lastDragAngle = null;
-    let dragAccumulator = 0;
-    let queuedPosition = null;
-    let pendingPosition = null;
-    let sendTimer = null;
-    const SEND_INTERVAL_MS = 25;
+    let rawCommandPosition = 0;
+    let rawIntentAccumulator = 0;
+    let queuedRawPosition = null;
+    let encoderTimer = null;
+    const ENCODER_TICK_MS = 20;
+    const MAX_RAW_STEPS_PER_TICK = 4;
 
     function clamp(value, min, max) {
         return Math.min(max, Math.max(min, value));
@@ -98,40 +100,68 @@
         dialRatio.textContent = `${ratio}:1`;
     }
 
-    function flushTarget() {
-        if (pendingPosition == null) {
-            sendTimer = null;
-            return;
-        }
+    function sendRawTarget(nextRawPosition) {
         if (socket.readyState !== WebSocket.OPEN) {
-            sendTimer = null;
             return;
         }
-        queuedPosition = pendingPosition;
-        pendingPosition = null;
+        queuedRawPosition = nextRawPosition;
         socket.send(JSON.stringify({
             type: "set",
-            display_position: queuedPosition,
+            raw_position: queuedRawPosition,
         }));
-        sendTimer = null;
     }
 
-    function sendTarget(nextPosition) {
-        pendingPosition = nextPosition;
-        if (sendTimer != null) {
+    function stopEncoderTimerIfIdle() {
+        if (dragging || Math.abs(rawIntentAccumulator) >= 1 || encoderTimer == null) {
             return;
         }
-        sendTimer = window.setTimeout(flushTarget, SEND_INTERVAL_MS);
+        window.clearInterval(encoderTimer);
+        encoderTimer = null;
+    }
+
+    function encoderTick() {
+        if (Math.abs(rawIntentAccumulator) < 1) {
+            stopEncoderTimerIfIdle();
+            return;
+        }
+
+        const intentSteps = rawIntentAccumulator > 0
+            ? Math.floor(rawIntentAccumulator)
+            : Math.ceil(rawIntentAccumulator);
+        const rawStep = clamp(intentSteps, -MAX_RAW_STEPS_PER_TICK, MAX_RAW_STEPS_PER_TICK);
+        const nextRawPosition = clamp(rawCommandPosition + rawStep, 0, maxRaw);
+
+        if (nextRawPosition === rawCommandPosition) {
+            rawIntentAccumulator = 0;
+            stopEncoderTimerIfIdle();
+            return;
+        }
+
+        rawIntentAccumulator -= rawStep;
+        rawCommandPosition = nextRawPosition;
+        rawPosition = rawCommandPosition;
+        displayPosition = Math.floor(rawPosition / ratio);
+        renderDial();
+        sendRawTarget(rawCommandPosition);
+    }
+
+    function startEncoderTimer() {
+        if (encoderTimer != null) {
+            return;
+        }
+        encoderTimer = window.setInterval(encoderTick, ENCODER_TICK_MS);
     }
 
     function applyState(message) {
         ratio = Math.max(1, message.ratio || 1);
         maxDisplay = Math.max(0, message.max_display || 0);
+        maxRaw = Math.max(0, message.max_raw || 0);
         dialTitle.textContent = `${message.label} Dial`;
         dialStatus.textContent = message.status || "Connected";
         if (!dragging) {
             displayPosition = clamp(message.display_position || 0, 0, maxDisplay);
             rawPosition = Math.max(0, message.raw_position || 0);
+            rawCommandPosition = rawPosition;
             renderDial();
         }
     }
@@ -146,8 +176,8 @@
             dialStatus.textContent = message.status || "Dial error";
             return;
         }
-        if (queuedPosition === message.display_position) {
-            queuedPosition = null;
+        if (queuedRawPosition === message.raw_position) {
+            queuedRawPosition = null;
         }
         applyState(message);
     });
@@ -160,28 +190,16 @@
         const angle = getPointerAngle(event);
         const delta = normalizeDelta(angle - lastDragAngle);
         lastDragAngle = angle;
-        dragAccumulator += delta / 0.9;
-        const wholeSteps = dragAccumulator > 0
-            ? Math.floor(dragAccumulator)
-            : Math.ceil(dragAccumulator);
-        if (wholeSteps === 0) {
-            return;
-        }
-        dragAccumulator -= wholeSteps;
-        const nextPosition = clamp(displayPosition + wholeSteps, 0, maxDisplay);
-        if (nextPosition === displayPosition) {
-            return;
-        }
-        displayPosition = nextPosition;
-        rawPosition = displayPosition * ratio;
-        renderDial();
-        sendTarget(displayPosition);
+        rawIntentAccumulator += (delta / 0.9) * ratio;
+        startEncoderTimer();
     }
 
     wheel.addEventListener("pointerdown", (event) => {
         dragging = true;
         lastDragAngle = getPointerAngle(event);
-        dragAccumulator = 0;
+        rawCommandPosition = rawPosition;
+        rawIntentAccumulator = 0;
+        startEncoderTimer();
         wheel.setPointerCapture(event.pointerId);
         dialStatus.textContent = "Dial engaged";
     });
@@ -196,9 +214,8 @@
     function endDrag() {
         dragging = false;
         lastDragAngle = null;
-        dragAccumulator = 0;
-        flushTarget();
-        if (queuedPosition == null) {
+        stopEncoderTimerIfIdle();
+        if (queuedRawPosition == null) {
             dialStatus.textContent = "Connected";
         }
     }

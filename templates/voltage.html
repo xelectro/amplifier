@@ -32,7 +32,7 @@ table, th, td {
                     table.removeChild(table.lastChild)
                 }
                 let table_arr = ["plate voltage", "plate current", "screen voltage", "screen curent", "grid current", "temp"];
-                let table_arr_data = [new_data.plate_v, new_data.plate_a, null,
+                let table_arr_data = [new_data.plate_v, (new_data.plate_a / 1000).toFixed(2) + " A", null,
                     new_data.screen_a, new_data.grid_a, Math.round(new_data.temperature)];
                 table_arr.forEach((el, i) =>{
                     let row = document.createElement("tr");

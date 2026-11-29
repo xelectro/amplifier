@@ -421,9 +421,8 @@ function renderMeters() {
                 break;
             case 1:
                 if (lastRenderedValues.plate_a !== meter_values.plate_a) {
-                    const plateAmps = Number(meter_values.plate_a) || 0;
-                    gauge.style.setProperty("--value", plateAmps / 3);
-                    gauge.textContent = (plateAmps < 1 ? plateAmps.toFixed(2) : plateAmps.toFixed(1)) + "A";
+                    gauge.style.setProperty("--value", Math.min(meter_values.plate_a / 3000, 1));
+                    gauge.textContent = (meter_values.plate_a / 1000).toFixed(2) + "A";
                     lastRenderedValues.plate_a = meter_values.plate_a;
                 }
                 break;

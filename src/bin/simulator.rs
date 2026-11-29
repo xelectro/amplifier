@@ -31,13 +31,27 @@ const MAX_LOAD: u32 = 10_000;
 struct SimState {
     started: Instant,
     selected: Arc<Mutex<String>>,
+    lp700: Arc<Mutex<SimLp700>>,
 }
+
+#[derive(Default)]
+struct SimLp700 {
+    channel: u8,
+    peak_mode: u8,
+    range: u8,
+    alarm_enabled: bool,
+}
+
+const LP700_RANGES: [&str; 12] = [
+    "auto", "5W", "10W", "25W", "50W", "100W", "250W", "500W", "1K", "2.5K", "5K", "10K",
+];
 
 #[tokio::main]
 async fn main() {
     let state = SimState {
         started: Instant::now(),
         selected: Arc::new(Mutex::new("Tune".to_string())),
+        lp700: Arc::new(Mutex::new(SimLp700::default())),
     };
 
     let app = Router::new()
@@ -45,6 +59,17 @@ async fn main() {
         .route("/sse", get(sse))
         .route("/round_dial", get(round_dial))
         .route("/round_dial_ws", get(round_dial_ws))
+        .route("/lp700", get(lp700_page))
+        .route("/lp700/command", post(lp700_command))
+        .route("/lp700/api/config", get(lp700_config))
+        .route(
+            "/lp700/api/update",
+            get(|| async { axum::Json(json!({"update_available": false})) }),
+        )
+        .route(
+            "/lp700/api/log-level",
+            get(|| async { axum::Json(json!({"level": "error"})) }),
+        )
         .route("/config", get(simulation_page))
         .route("/voltage", get(simulation_page))
         .route("/selector/{name}", post(select_tuner))
@@ -68,6 +93,30 @@ async fn index() -> Html<&'static str> {
 
 async fn round_dial() -> Html<&'static str> {
     Html(include_str!("../../templates/round_dial.html"))
+}
+
+async fn lp700_page() -> Html<&'static str> {
+    Html(include_str!("../../templates/lp700.html"))
+}
+
+async fn lp700_config() -> axum::Json<serde_json::Value> {
+    axum::Json(json!({"allow_control": true, "backend": "simulator", "title": "LP-700 Simulator"}))
+}
+
+async fn lp700_command(
+    State(state): State<SimState>,
+    axum::Json(command): axum::Json<serde_json::Value>,
+) -> StatusCode {
+    let mut meter = state.lp700.lock().await;
+    let value = command["value"].as_u64().unwrap_or(0);
+    match command["action"].as_str() {
+        Some("channel_set") if value <= 4 => meter.channel = value as u8,
+        Some("peak_set") if value <= 2 => meter.peak_mode = value as u8,
+        Some("range_step") if value < LP700_RANGES.len() as u64 => meter.range = value as u8,
+        Some("alarm_toggle") => meter.alarm_enabled = value != 0,
+        _ => return StatusCode::BAD_REQUEST,
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn simulation_page() -> Html<&'static str> {
@@ -114,7 +163,11 @@ async fn sse(State(state): State<SimState>) -> Sse<impl Stream<Item = Result<Eve
             let ind = triangle_wave(elapsed, 31_000, MAX_IND, 7_000);
             let load = triangle_wave(elapsed, 27_000, MAX_LOAD, 13_000);
             let selected = state.selected.lock().await.clone();
+            let lp700 = state.lp700.lock().await;
             let seconds = state.started.elapsed().as_secs_f64();
+            let power_avg = 75.0 + 25.0 * (seconds / 2.0).sin();
+            let power_peak = power_avg * 1.2;
+            let peak_mode = ["peak_hold", "average", "tune"][lp700.peak_mode as usize];
 
             let payload = json!({
                 "tune": tune,
@@ -126,7 +179,7 @@ async fn sse(State(state): State<SimState>) -> Sse<impl Stream<Item = Result<Eve
                 "band": "M10",
                 "i2c_devices": [],
                 "plate_v": 4200 + (seconds.sin() * 250.0) as i32,
-                "plate_a": 1.25 + seconds.sin() * 0.35,
+                "plate_a": 1250.0 + seconds.sin() * 350.0,
                 "screen_a": 85 + (seconds.sin() * 20.0) as i32,
                 "grid_a": 18 + (seconds.cos() * 7.0) as i32,
                 "pwr_btns": {
@@ -139,6 +192,18 @@ async fn sse(State(state): State<SimState>) -> Sse<impl Stream<Item = Result<Eve
                 "call_sign": "SIMULATOR",
                 "time": chrono::Local::now().format("%m-%d-%Y, %H:%M:%S").to_string(),
                 "status": "Local simulation — no GPIO or I²C hardware",
+                "lp700": {"telemetry": {"data": {
+                    "power_avg_w": power_avg,
+                    "power_peak_w": power_peak,
+                    "peak_hold_w": power_peak,
+                    "swr": 1.2 + 0.1 * seconds.sin(),
+                    "range": LP700_RANGES[lp700.range as usize],
+                    "alarm_enabled": lp700.alarm_enabled,
+                    "alarm_tripped": false,
+                    "auto_channel": lp700.channel == 0,
+                    "channel": lp700.channel,
+                    "peak_mode": peak_mode
+                }}}
             });
 
             yield Ok(Event::default().data(payload.to_string()));
@@ -158,6 +223,7 @@ struct DialRequest {
     #[serde(rename = "type")]
     message_type: String,
     display_position: Option<u32>,
+    raw_position: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -195,17 +261,10 @@ async fn dial_socket(mut socket: WebSocket, tuner: String) {
         }
     };
 
-    let mut display_position = max_display / 3;
-    if send_dial_state(
-        &mut socket,
-        slug,
-        label,
-        ratio,
-        display_position,
-        max_display,
-    )
-    .await
-    .is_err()
+    let mut raw_position = (max_display / 3) * ratio as u32;
+    if send_dial_state(&mut socket, slug, label, ratio, raw_position, max_display)
+        .await
+        .is_err()
     {
         return;
     }
@@ -215,14 +274,17 @@ async fn dial_socket(mut socket: WebSocket, tuner: String) {
             Message::Text(text) => {
                 if let Ok(request) = serde_json::from_str::<DialRequest>(&text) {
                     if request.message_type == "set" {
-                        if let Some(position) = request.display_position {
-                            display_position = position.min(max_display);
+                        if let Some(position) = request
+                            .raw_position
+                            .or_else(|| request.display_position.map(|p| p * ratio as u32))
+                        {
+                            raw_position = position.min(max_display * ratio as u32);
                             if send_dial_state(
                                 &mut socket,
                                 slug,
                                 label,
                                 ratio,
-                                display_position,
+                                raw_position,
                                 max_display,
                             )
                             .await
@@ -245,7 +307,7 @@ async fn send_dial_state(
     slug: &str,
     label: &str,
     ratio: u8,
-    display_position: u32,
+    raw_position: u32,
     max_display: u32,
 ) -> Result<(), axum::Error> {
     let response = DialResponse {
@@ -253,8 +315,8 @@ async fn send_dial_state(
         tuner: slug,
         label,
         ratio,
-        display_position,
-        raw_position: display_position * ratio as u32,
+        display_position: raw_position / ratio as u32,
+        raw_position,
         max_display,
         max_raw: max_display * ratio as u32,
         status: "Simulation connected",
