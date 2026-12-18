@@ -231,7 +231,8 @@
     const [pp, ppu] = fmtPower(peakW);
     $("powerAvg").textContent = pa; $("powerAvgUnit").textContent = pau;
     $("powerPeak").textContent = pp; $("powerPeakUnit").textContent = ppu;
-    $("swr").textContent = (data.swr ?? 0).toFixed(2);
+    const swr = data.power_avg_w > 0 || data.power_peak_w > 0 ? data.swr : 1;
+    $("swr").textContent = (swr ?? 0).toFixed(2);
     $("rangeLabel").textContent = data.range || "—";
 
     const alarm = $("alarmBox");
